@@ -77,6 +77,64 @@ function txcampaigntweaks_civicrm_preProcess(string $formName, \CRM_Core_Form $f
 }
 
 /**
+ * Implements hook_civicrm_postCommit().
+ *
+ * @link https://docs.civicrm.org/dev/en/latest/hooks/hook_civicrm_postCommit/
+ */
+function txcampaigntweaks_civicrm_postCommit($op, $objectName, $objectId, &$objectRef = NULL, $params = NULL) {
+  // Auto-populate contribution custom fields 'Honoree Type' and 'Honoree Name'
+  // when a soft-credit is created or edited, as long as the soft-credit is of type 'honor' or 'memory',
+  // AND those custom fields are both currently empty.
+  // Per https://joinery.freshdesk.com/helpdesk/tickets/2367
+  if (
+    // When creating or editing a Soft Credit:
+    ($objectName == 'ContributionSoft')
+    && ($op == 'edit' || $op == 'create')
+  ) {
+    // Get the associated contribution, as long as honoree_type and honoree_name are both empty:
+    $contribution = \Civi\Api4\Contribution::get(TRUE)
+      ->addSelect('id')
+      ->addWhere('id', '=', $objectRef->contribution_id)
+      ->addWhere('Contribution.Honoree_Type', 'IS EMPTY')
+      ->addWhere('Contribution.Honoree_Name', 'IS EMPTY')
+      ->setLimit(1)
+      ->execute()
+      ->first();
+    if (
+      // Only proceed if a matching contribution was found.
+      // (I.e. the associated contribution must exist at this point, but it may
+      // not meet our criteria.)
+      !empty($contribution) && $contributionId = $contribution['id']
+    ) {
+      // Get the display name of the soft-credited contact, as long as soft-credit type is 'honor' or 'memory'.
+      $contributionSoft = \Civi\Api4\ContributionSoft::get(TRUE)
+        ->addSelect('contact_id.display_name', 'soft_credit_type_id:name')
+        ->addWhere('id', '=', $objectId)
+        ->addWhere('soft_credit_type_id:name', 'IN', ['in_honor_of', 'in_memory_of'])
+        ->setLimit(1)
+        ->execute()
+        ->first();
+      if (
+        // Only proceed if a matching soft credit was found.
+        // (I.e. the soft credit must exist at this point, but it may not meet our criteria.)
+        !empty($contributionSoft)
+        && ($honoreeTypeValue = ($contributionSoft['soft_credit_type_id:name'] == 'in_honor_of' ? 'honor' : 'memory'))
+        && ($honoreeNameValue = $contributionSoft['contact_id.display_name'])
+      ) {
+        // Update the associated contribution with the soft-credit-derived values
+        // for honoree_type and honoree_name.
+        $results = \Civi\Api4\Contribution::update(TRUE)
+          ->addValue('Contribution.Honoree_Type', $honoreeTypeValue)
+          ->addValue('Contribution.Honoree_Name', $honoreeNameValue)
+          ->addWhere('id', '=', $contributionId)
+          ->execute();
+        CRM_Core_Error::debug_log_message("Updated contribution id={$objectId}: honoree_type={$honoreeTypeValue}; honoree_name={$honoreeNameValue}", FALSE, 'txcampaigntweaks');
+      }
+    }
+  }
+}
+
+/**
  * Implements hook_civicrm_config().
  *
  * @link https://docs.civicrm.org/dev/en/latest/hooks/hook_civicrm_config/
